@@ -52,4 +52,22 @@
         android:contentDescription="Favourite"
         android:src="@drawable/ic_star_off"
         android:visibility="gone" />
+
+    <ImageButton
+        android:id="@+id/r_add"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:background="?android:attr/selectableItemBackgroundBorderless"
+        android:contentDescription="Add to All stations"
+        android:src="@drawable/ic_add_amber"
+        android:visibility="gone" />
+
+    <ImageView
+        android:id="@+id/r_drag"
+        android:layout_width="44dp"
+        android:layout_height="48dp"
+        android:contentDescription="Drag to reorder"
+        android:padding="10dp"
+        android:src="@drawable/ic_drag"
+        android:visibility="gone" />
 </LinearLayout>

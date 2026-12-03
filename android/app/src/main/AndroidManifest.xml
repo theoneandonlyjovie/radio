@@ -27,6 +27,20 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".AddActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".CreditsActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:taskAffinity="com.jovie.myradio.credits"
+            android:theme="@style/Radio.Overlay" />
+
         <service
             android:name=".PlayerService"
             android:exported="false"

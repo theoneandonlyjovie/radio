@@ -16,37 +16,46 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
-/** Favourites, playback state, the station directory and logo loading. */
+/**
+ * Your station library: every station you've added ("All stations", grouped by genre) and the
+ * favourites among them (their own order, used by the widget and next/previous).
+ * Also playback state, the station directory, and logo loading.
+ */
 public final class Store {
     public static final String ACTION_STATE = "com.jovie.myradio.STATE";
     private static final String PREFS = "radio";
 
     public static final class Station {
-        public String name = "", url = "", favicon = "", dir = "", tags = "", country = "", q = "", m = "";
+        public String id = "", name = "", url = "", favicon = "", dir = "", tags = "", country = "", q = "", m = "", genre = "";
         public int bitrate;
-        public boolean miss;
+        public boolean miss, fav;
 
-        JSONObject toJson() {
+        public JSONObject toJson() {
             JSONObject o = new JSONObject();
             try {
-                o.put("name", name); o.put("url", url); o.put("favicon", favicon); o.put("dir", dir);
-                o.put("tags", tags); o.put("country", country); o.put("q", q); o.put("m", m);
-                o.put("bitrate", bitrate); o.put("miss", miss);
+                o.put("id", id); o.put("name", name); o.put("url", url); o.put("favicon", favicon); o.put("dir", dir);
+                o.put("tags", tags); o.put("country", country); o.put("q", q); o.put("m", m); o.put("genre", genre);
+                o.put("bitrate", bitrate); o.put("miss", miss); o.put("fav", fav);
             } catch (Exception ignored) { }
             return o;
         }
 
-        static Station fromJson(JSONObject o) {
+        public static Station fromJson(JSONObject o) {
             Station s = new Station();
-            s.name = o.optString("name"); s.url = o.optString("url"); s.favicon = o.optString("favicon");
-            s.dir = o.optString("dir"); s.tags = o.optString("tags"); s.country = o.optString("country");
-            s.q = o.optString("q"); s.m = o.optString("m"); s.bitrate = o.optInt("bitrate");
-            s.miss = o.optBoolean("miss");
+            s.id = o.optString("id"); s.name = o.optString("name"); s.url = o.optString("url");
+            s.favicon = o.optString("favicon"); s.dir = o.optString("dir"); s.tags = o.optString("tags");
+            s.country = o.optString("country"); s.q = o.optString("q"); s.m = o.optString("m");
+            s.genre = o.optString("genre"); s.bitrate = o.optInt("bitrate");
+            s.miss = o.optBoolean("miss"); s.fav = o.optBoolean("fav");
             return s;
         }
 
@@ -65,57 +74,60 @@ public final class Store {
         private static void append(StringBuilder b, String s) { if (b.length() > 0) b.append(" · "); b.append(s); }
     }
 
-    // Your myTuner favourites: display name, directory search, text the match must contain.
-    private static final String[][] SEED = {
-            {"WFMU 91.1", "WFMU", "wfmu"},
-            {"WBGO Jazz 88.3", "WBGO", "wbgo"},
-            {"WPSC 88.7 Brave New Radio", "WPSC", "wpsc"},
-            {"WMSC 90.3", "WMSC", "wmsc"},
-            {"Alt 92.3 HD2", "Alt 92.3", "alt 92"},
-            {"GotRadio Americana", "GotRadio Americana", "americana"},
-            {"WWOZ 90.7 New Orleans", "WWOZ", "wwoz"},
-            {"80s 90s Hits", "80s 90s Hits", "80"},
-            {"WFUV 90.7", "WFUV", "wfuv"},
-            {"WFDU 89.1", "WFDU", "wfdu"},
-            {"WQXR 105.9", "WQXR", "wqxr"},
-            {"WFMT 98.7", "WFMT", "wfmt"},
-            {"WRTI 90.1", "WRTI", "wrti"},
-            {"Just Jazz – Pat Metheny", "Pat Metheny", "metheny"},
+    // ---- genres ----
+    /** Display order of genre groups in "All stations". */
+    public static final String[] GENRES = {
+            "Jazz", "Classical", "Eclectic & College", "Rock & Alternative", "Americana & Folk", "Blues & Soul",
+            "Hits & Oldies", "Pop", "Electronic", "Hip-Hop & R&B", "Country", "Latin", "World", "News & Talk", "Other"};
+
+    // Directory tag words -> genre group (first match wins).
+    private static final String[][] TAG_GENRE = {
+            {"jazz", "Jazz"}, {"bebop", "Jazz"}, {"swing", "Jazz"}, {"bossa", "Jazz"}, {"fusion", "Jazz"},
+            {"classical", "Classical"}, {"opera", "Classical"}, {"baroque", "Classical"}, {"symphon", "Classical"},
+            {"college", "Eclectic & College"}, {"university", "Eclectic & College"}, {"eclectic", "Eclectic & College"},
+            {"freeform", "Eclectic & College"}, {"variety", "Eclectic & College"}, {"public radio", "Eclectic & College"},
+            {"community", "Eclectic & College"}, {"npr", "Eclectic & College"},
+            {"americana", "Americana & Folk"}, {"folk", "Americana & Folk"}, {"bluegrass", "Americana & Folk"},
+            {"singer-songwriter", "Americana & Folk"}, {"roots", "Americana & Folk"},
+            {"blues", "Blues & Soul"}, {"soul", "Blues & Soul"}, {"funk", "Blues & Soul"}, {"gospel", "Blues & Soul"}, {"motown", "Blues & Soul"},
+            {"80s", "Hits & Oldies"}, {"90s", "Hits & Oldies"}, {"70s", "Hits & Oldies"}, {"60s", "Hits & Oldies"},
+            {"oldies", "Hits & Oldies"}, {"classic hits", "Hits & Oldies"}, {"hits", "Hits & Oldies"},
+            {"alternative", "Rock & Alternative"}, {"indie", "Rock & Alternative"}, {"rock", "Rock & Alternative"},
+            {"punk", "Rock & Alternative"}, {"metal", "Rock & Alternative"},
+            {"hip hop", "Hip-Hop & R&B"}, {"hip-hop", "Hip-Hop & R&B"}, {"rap", "Hip-Hop & R&B"}, {"rnb", "Hip-Hop & R&B"}, {"r&b", "Hip-Hop & R&B"},
+            {"electronic", "Electronic"}, {"house", "Electronic"}, {"techno", "Electronic"}, {"ambient", "Electronic"},
+            {"chill", "Electronic"}, {"lounge", "Electronic"}, {"dance", "Electronic"}, {"edm", "Electronic"},
+            {"country", "Country"},
+            {"latin", "Latin"}, {"salsa", "Latin"}, {"reggaeton", "Latin"}, {"tropical", "Latin"},
+            {"world", "World"}, {"reggae", "World"}, {"african", "World"}, {"celtic", "World"},
+            {"news", "News & Talk"}, {"talk", "News & Talk"}, {"sports", "News & Talk"},
+            {"pop", "Pop"}, {"top 40", "Pop"}, {"adult contemporary", "Pop"},
     };
 
-    private static Context app; // for the on-disk logo cache
-
-    private static SharedPreferences p(Context c) {
-        if (app == null) app = c.getApplicationContext();
-        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    public static String genreFor(String tags) {
+        String t = tags == null ? "" : tags.toLowerCase(Locale.US);
+        for (String[] g : TAG_GENRE) if (t.contains(g[0])) return g[1];
+        return "Other";
     }
 
-    public static synchronized List<Station> favs(Context c) {
-        List<Station> out = new ArrayList<>();
-        String raw = p(c).getString("favs", null);
-        if (raw == null) {
-            for (String[] s : SEED) {
-                Station st = new Station();
-                st.name = s[0]; st.q = s[1]; st.m = s[2];
-                for (String[] k : KNOWN) if (st.name.equals(k[0])) applyKnown(st, k);
-                out.add(st);
-            }
-            saveFavs(c, out);
-            return out;
-        }
-        try {
-            JSONArray a = new JSONArray(raw);
-            for (int i = 0; i < a.length(); i++) out.add(Station.fromJson(a.getJSONObject(i)));
-        } catch (Exception ignored) { }
-        // Fix-up for installs where the directory lookup couldn't find these.
-        boolean fixed = false;
-        for (Station s : out) {
-            if (!s.url.isEmpty()) continue;
-            for (String[] k : KNOWN) if (s.name.equals(k[0])) { applyKnown(s, k); fixed = true; }
-        }
-        if (fixed) saveFavs(c, out);
-        return out;
-    }
+    // ---- your stations ----
+    // Your myTuner favourites: display name, directory search, text the match must contain, genre.
+    private static final String[][] SEED = {
+            {"WFMU 91.1", "WFMU", "wfmu", "Eclectic & College"},
+            {"WBGO Jazz 88.3", "WBGO", "wbgo", "Jazz"},
+            {"WPSC 88.7 Brave New Radio", "WPSC", "wpsc", "Eclectic & College"},
+            {"WMSC 90.3", "WMSC", "wmsc", "Eclectic & College"},
+            {"Alt 92.3 HD2", "Alt 92.3", "alt 92", "Rock & Alternative"},
+            {"GotRadio Americana", "GotRadio Americana", "americana", "Americana & Folk"},
+            {"WWOZ 90.7 New Orleans", "WWOZ", "wwoz", "Jazz"},
+            {"80s 90s Hits", "80s 90s Hits", "80", "Hits & Oldies"},
+            {"WFUV 90.7", "WFUV", "wfuv", "Eclectic & College"},
+            {"WFDU 89.1", "WFDU", "wfdu", "Eclectic & College"},
+            {"WQXR 105.9", "WQXR", "wqxr", "Classical"},
+            {"WFMT 98.7", "WFMT", "wfmt", "Classical"},
+            {"WRTI 90.1", "WRTI", "wrti", "Classical"},
+            {"Just Jazz – Pat Metheny", "Pat Metheny", "metheny", "Jazz"},
+    };
 
     // Streams found by hand (not in the public directory): name, stream, website label.
     private static final String[][] KNOWN = {
@@ -126,11 +138,173 @@ public final class Store {
         s.url = k[1]; s.dir = k[2]; s.q = ""; s.m = ""; s.miss = false; s.tags = "jazz";
     }
 
-    public static synchronized void saveFavs(Context c, List<Station> list) {
+    private static Context app; // for the on-disk logo cache
+
+    private static SharedPreferences p(Context c) {
+        if (app == null) app = c.getApplicationContext();
+        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    private static String newId() { return UUID.randomUUID().toString().substring(0, 13); }
+
+    private static String seedGenre(String name) {
+        for (String[] s : SEED) if (s[0].equals(name)) return s[3];
+        return "";
+    }
+
+    /** Every station you've added, in your order (the order inside each genre group). */
+    public static synchronized List<Station> all(Context c) {
+        SharedPreferences sp = p(c);
+        String raw = sp.getString("stations", null);
+        List<Station> out = new ArrayList<>();
+        if (raw == null) {
+            // First run, or upgrading from the favourites-only version.
+            String old = sp.getString("favs", null);
+            if (old != null) {
+                try {
+                    JSONArray a = new JSONArray(old);
+                    for (int i = 0; i < a.length(); i++) out.add(Station.fromJson(a.getJSONObject(i)));
+                } catch (Exception ignored) { }
+            } else {
+                for (String[] s : SEED) {
+                    Station st = new Station();
+                    st.name = s[0]; st.q = s[1]; st.m = s[2];
+                    out.add(st);
+                }
+            }
+            List<String> order = new ArrayList<>();
+            for (Station s : out) {
+                s.id = newId();
+                s.fav = true;
+                String g = seedGenre(s.name);
+                s.genre = !g.isEmpty() ? g : genreFor(s.tags);
+                order.add(s.id);
+            }
+            writeAll(sp, out);
+            writeFavOrder(sp, order);
+        } else {
+            try {
+                JSONArray a = new JSONArray(raw);
+                for (int i = 0; i < a.length(); i++) out.add(Station.fromJson(a.getJSONObject(i)));
+            } catch (Exception ignored) { }
+        }
+        boolean fixed = false;
+        for (Station s : out) {
+            if (!s.url.isEmpty()) continue;
+            for (String[] k : KNOWN) if (s.name.equals(k[0])) { applyKnown(s, k); fixed = true; }
+        }
+        if (fixed) writeAll(sp, out);
+        return out;
+    }
+
+    /** Favourites only, in favourites order. */
+    public static synchronized List<Station> favs(Context c) {
+        List<Station> all = all(c);
+        Map<String, Station> byId = new HashMap<>();
+        for (Station s : all) if (s.fav) byId.put(s.id, s);
+        List<Station> out = new ArrayList<>();
+        for (String id : favOrder(c)) { Station s = byId.remove(id); if (s != null) out.add(s); }
+        for (Station s : all) if (byId.containsKey(s.id)) out.add(s); // any not yet in the order
+        return out;
+    }
+
+    public static synchronized void saveAll(Context c, List<Station> list) { writeAll(p(c), list); }
+
+    public static synchronized void saveFavOrder(Context c, List<Station> favs) {
+        List<String> ids = new ArrayList<>();
+        for (Station s : favs) ids.add(s.id);
+        writeFavOrder(p(c), ids);
+    }
+
+    private static List<String> favOrder(Context c) {
+        List<String> out = new ArrayList<>();
+        try {
+            JSONArray a = new JSONArray(p(c).getString("favOrder", "[]"));
+            for (int i = 0; i < a.length(); i++) out.add(a.getString(i));
+        } catch (Exception ignored) { }
+        return out;
+    }
+
+    private static void writeAll(SharedPreferences sp, List<Station> list) {
         JSONArray a = new JSONArray();
         for (Station s : list) a.put(s.toJson());
-        p(c).edit().putString("favs", a.toString()).apply();
+        sp.edit().putString("stations", a.toString()).apply();
     }
+
+    private static void writeFavOrder(SharedPreferences sp, List<String> ids) {
+        sp.edit().putString("favOrder", new JSONArray(ids).toString()).apply();
+    }
+
+    public static synchronized Station byId(Context c, String id) {
+        for (Station s : all(c)) if (s.id.equals(id)) return s;
+        return null;
+    }
+
+    /** Library entry with the same stream, or null. */
+    public static synchronized Station byUrl(Context c, String url) {
+        if (url == null || url.isEmpty()) return null;
+        for (Station s : all(c)) if (s.url.equals(url)) return s;
+        return null;
+    }
+
+    /** Adds a station (or finds it if it's already there) and optionally makes it a favourite. */
+    public static synchronized Station add(Context c, Station s, boolean fav) {
+        List<Station> all = all(c);
+        Station have = null;
+        for (Station x : all) if (!s.url.isEmpty() && x.url.equals(s.url)) { have = x; break; }
+        if (have == null) {
+            have = Station.fromJson(s.toJson());
+            have.id = newId();
+            have.fav = false;
+            if (have.genre.isEmpty()) have.genre = genreFor(have.tags);
+            all.add(have);
+            writeAll(p(c), all);
+        }
+        if (fav && !have.fav) setFav(c, have.id, true);
+        return byId(c, have.id);
+    }
+
+    public static synchronized void setFav(Context c, String id, boolean fav) {
+        List<Station> all = all(c);
+        for (Station s : all) if (s.id.equals(id)) s.fav = fav;
+        writeAll(p(c), all);
+        List<String> order = favOrder(c);
+        order.remove(id);
+        if (fav) order.add(id);
+        writeFavOrder(p(c), order);
+    }
+
+    /** Saves changed fields of one station (matched by id). */
+    public static synchronized void update(Context c, Station s) {
+        List<Station> all = all(c);
+        for (int i = 0; i < all.size(); i++) if (all.get(i).id.equals(s.id)) all.set(i, s);
+        writeAll(p(c), all);
+    }
+
+    public static synchronized void remove(Context c, String id) {
+        List<Station> all = all(c);
+        for (int i = all.size() - 1; i >= 0; i--) if (all.get(i).id.equals(id)) all.remove(i);
+        writeAll(p(c), all);
+        List<String> order = favOrder(c);
+        order.remove(id);
+        writeFavOrder(p(c), order);
+    }
+
+    /** After dragging inside one genre group: puts that group's stations in the new order. */
+    public static synchronized void reorderGenre(Context c, String genre, List<String> ids) {
+        List<Station> all = all(c);
+        Map<String, Station> byId = new LinkedHashMap<>();
+        for (Station s : all) byId.put(s.id, s);
+        int k = 0;
+        for (int i = 0; i < all.size() && k < ids.size(); i++) {
+            if (!genreOf(all.get(i)).equals(genre)) continue;
+            Station s = byId.get(ids.get(k++));
+            if (s != null) all.set(i, s);
+        }
+        writeAll(p(c), all);
+    }
+
+    public static String genreOf(Station s) { return s.genre.isEmpty() ? "Other" : s.genre; }
 
     // ---- playback state shared by app, notification and widget ----
     public static Station current(Context c) {
@@ -141,6 +315,13 @@ public final class Store {
 
     public static void setCurrent(Context c, Station s) {
         p(c).edit().putString("cur", s == null ? null : s.toJson().toString()).apply();
+    }
+
+    public static boolean isCurrent(Context c, Station s) {
+        Station cur = current(c);
+        if (cur == null || s == null) return false;
+        if (!cur.id.isEmpty() && cur.id.equals(s.id)) return true;
+        return !cur.url.isEmpty() && cur.url.equals(s.url);
     }
 
     public static String status(Context c) { return p(c).getString("status", ""); }
@@ -165,15 +346,18 @@ public final class Store {
 
     public static void setState(Context c, String status, boolean playing) {
         p(c).edit().putString("status", status).putBoolean("playing", playing).apply();
+        notifyChanged(c);
+    }
+
+    /** Tells the app screens and widgets to redraw. */
+    public static void notifyChanged(Context c) {
         c.sendBroadcast(new Intent(ACTION_STATE).setPackage(c.getPackageName()));
         RadioWidget.updateAll(c);
     }
 
-    /** Position of the current station in favourites, or -1. */
-    public static int indexOfCurrent(Context c, List<Station> favs) {
-        Station cur = current(c);
-        if (cur == null) return -1;
-        for (int i = 0; i < favs.size(); i++) if (favs.get(i).url.equals(cur.url) && !cur.url.isEmpty()) return i;
+    /** Position of the current station in the list, or -1. */
+    public static int indexOfCurrent(Context c, List<Station> list) {
+        for (int i = 0; i < list.size(); i++) if (isCurrent(c, list.get(i))) return i;
         return -1;
     }
 
@@ -182,16 +366,23 @@ public final class Store {
             "de1.api.radio-browser.info", "nl1.api.radio-browser.info",
             "at1.api.radio-browser.info", "all.api.radio-browser.info"};
 
-    /** Blocking. Returns stations most-listened first, or null if the directory can't be reached. */
+    /** Blocking. Search by name. Most-listened first, or null if the directory can't be reached. */
     public static List<Station> lookup(String query) {
-        String qs;
+        try { return directory("name=" + URLEncoder.encode(query, "UTF-8")); } catch (Exception e) { return null; }
+    }
+
+    /** Blocking. Popular stations for a genre tag, optionally US only. */
+    public static List<Station> byTag(String tag, boolean usOnly) {
         try {
-            qs = "/json/stations/search?name=" + URLEncoder.encode(query, "UTF-8")
-                    + "&limit=60&hidebroken=true&order=clickcount&reverse=true";
+            return directory("tag=" + URLEncoder.encode(tag, "UTF-8") + (usOnly ? "&countrycode=US" : ""));
         } catch (Exception e) { return null; }
+    }
+
+    private static List<Station> directory(String params) {
+        String qs = "/json/stations/search?" + params + "&limit=80&hidebroken=true&order=clickcount&reverse=true";
         for (String h : HOSTS) {
             try {
-                String body = new String(get("https://" + h + qs, 512 * 1024), "UTF-8");
+                String body = new String(get("https://" + h + qs, 1024 * 1024), "UTF-8");
                 JSONArray a = new JSONArray(body);
                 List<Station> out = new ArrayList<>();
                 Set<String> seen = new HashSet<>();
@@ -206,6 +397,7 @@ public final class Store {
                     s.country = o.optString("countrycode");
                     s.tags = o.optString("tags");
                     s.bitrate = o.optInt("bitrate");
+                    s.genre = genreFor(s.tags);
                     out.add(s);
                 }
                 return out;
@@ -214,39 +406,29 @@ public final class Store {
         return null;
     }
 
-    /** Blocking. Finds streams for preloaded favourites that don't have one yet. Returns true if anything changed. */
+    /** Blocking. Finds streams for preloaded stations that don't have one yet. Returns true if anything changed. */
     public static boolean resolveMissing(Context c) {
-        List<Station> favs = favs(c);
         boolean changed = false;
-        for (Station f : favs) {
-            if (!f.url.isEmpty() || f.q.isEmpty()) continue;
+        for (Station f : all(c)) {
+            if (!f.url.isEmpty() || f.q.isEmpty() || f.miss) continue;
             List<Station> r = lookup(f.q);
             if (r == null) break; // offline: try again next time
             Station hit = null;
             for (Station s : r) if (s.name.toLowerCase(Locale.US).contains(f.m)) { hit = s; break; }
-            if (hit != null) {
-                f.url = hit.url; f.favicon = hit.favicon; f.dir = hit.name; f.country = hit.country;
-                f.tags = hit.tags; f.bitrate = hit.bitrate; f.q = ""; f.m = ""; f.miss = false;
-            } else {
-                f.miss = true;
+            synchronized (Store.class) {
+                Station now = byId(c, f.id);
+                if (now == null || !now.url.isEmpty()) continue; // removed or fixed meanwhile
+                if (hit != null) {
+                    now.url = hit.url; now.favicon = hit.favicon; now.dir = hit.name; now.country = hit.country;
+                    now.tags = hit.tags; now.bitrate = hit.bitrate; now.q = ""; now.m = ""; now.miss = false;
+                } else {
+                    now.miss = true;
+                }
+                update(c, now);
             }
             changed = true;
-            saveFavs(c, mergeInto(c, favs));
         }
         return changed;
-    }
-
-    // Keeps edits the user made while we were looking things up (by name).
-    private static List<Station> mergeInto(Context c, List<Station> resolved) {
-        List<Station> now = favs(c);
-        for (Station n : now) {
-            if (!n.url.isEmpty()) continue;
-            for (Station r : resolved) if (r.name.equals(n.name)) {
-                n.url = r.url; n.favicon = r.favicon; n.dir = r.dir; n.country = r.country;
-                n.tags = r.tags; n.bitrate = r.bitrate; n.q = r.q; n.m = r.m; n.miss = r.miss;
-            }
-        }
-        return now;
     }
 
     /** Blocking. Turns a .pls / .m3u playlist link into the stream inside it; other links come back unchanged. */

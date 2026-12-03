@@ -13,18 +13,21 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.view.KeyEvent;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
 import android.view.View;
-import android.view.inputmethod.EditorInfo;
-import android.view.inputmethod.InputMethodManager;
+import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.ImageButton;
 import android.widget.ImageView;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import androidx.recyclerview.widget.ItemTouchHelper;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
+
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -32,57 +35,52 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService bg = Executors.newFixedThreadPool(3);
-    private LinearLayout favList, resultList;
-    private TextView nName, nStatus, msg;
+    private TextView nName, nStatus, tabFavs, tabAll;
     private ImageView nLogo;
     private ImageButton nToggle;
-    private EditText q;
-    private List<Store.Station> results = new ArrayList<>();
-    private boolean resolving;
+    private RecyclerView list;
+    private final Rows rows = new Rows();
+    private ItemTouchHelper dragger;
+    private boolean showAll, dragging, resolving;
 
     private final BroadcastReceiver state = new BroadcastReceiver() {
-        @Override public void onReceive(Context c, Intent i) { renderNow(); renderFavs(); }
+        @Override public void onReceive(Context c, Intent i) { renderNow(); if (!dragging) reload(); }
     };
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         setContentView(R.layout.activity_main);
-        // Keep content clear of the status bar, nav bar and keyboard (Android 11+ draws edge to edge).
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
-            View root = findViewById(R.id.root);
-            root.setOnApplyWindowInsetsListener((v, insets) -> {
+            findViewById(R.id.root).setOnApplyWindowInsetsListener((v, insets) -> {
                 android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars());
-                android.graphics.Insets ime = insets.getInsets(android.view.WindowInsets.Type.ime());
-                v.setPadding(bars.left, bars.top, bars.right, Math.max(bars.bottom, ime.bottom));
-                View focus = getCurrentFocus();
-                if (focus != null && ime.bottom > 0) v.post(() -> scrollToShow(focus));
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
                 return android.view.WindowInsets.CONSUMED;
             });
         }
-        findViewById(R.id.n_credits).setOnClickListener(v -> showCredits());
-        findViewById(R.id.n_song).setOnClickListener(v -> showCredits());
-        favList = findViewById(R.id.favList);
-        resultList = findViewById(R.id.resultList);
         nName = findViewById(R.id.n_name);
         nStatus = findViewById(R.id.n_status);
         nLogo = findViewById(R.id.n_logo);
         nToggle = findViewById(R.id.n_toggle);
-        msg = findViewById(R.id.msg);
-        q = findViewById(R.id.q);
-        for (int id : new int[]{R.id.q, R.id.addName, R.id.addUrl}) {
-            findViewById(id).setOnFocusChangeListener((v, has) -> { if (has) v.postDelayed(() -> scrollToShow(v), 350); });
-        }
+        tabFavs = findViewById(R.id.tabFavs);
+        tabAll = findViewById(R.id.tabAll);
+        list = findViewById(R.id.list);
 
         nToggle.setOnClickListener(v -> PlayerService.send(this, new Intent(PlayerService.ACTION_TOGGLE)));
         findViewById(R.id.n_next).setOnClickListener(v -> PlayerService.send(this, new Intent(PlayerService.ACTION_NEXT)));
-        findViewById(R.id.go).setOnClickListener(v -> search());
-        findViewById(R.id.addTest).setOnClickListener(v -> addByLink(false));
-        findViewById(R.id.addSave).setOnClickListener(v -> addByLink(true));
-        q.setOnEditorActionListener((v, id, ev) -> {
-            if (id == EditorInfo.IME_ACTION_SEARCH || (ev != null && ev.getKeyCode() == KeyEvent.KEYCODE_ENTER)) { search(); return true; }
-            return false;
-        });
+        findViewById(R.id.n_credits).setOnClickListener(v -> showCredits());
+        findViewById(R.id.n_song).setOnClickListener(v -> showCredits());
+        findViewById(R.id.fab).setOnClickListener(v -> startActivity(new Intent(this, AddActivity.class)));
+        tabFavs.setOnClickListener(v -> setTab(false));
+        tabAll.setOnClickListener(v -> setTab(true));
+
+        list.setLayoutManager(new LinearLayoutManager(this));
+        list.setAdapter(rows);
+        dragger = new ItemTouchHelper(new DragCallback());
+        dragger.attachToRecyclerView(list);
+
+        showAll = getPreferences(MODE_PRIVATE).getBoolean("showAll", false);
+        setTab(showAll);
 
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
@@ -95,7 +93,7 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(state, f, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(state, f);
         renderNow();
-        renderFavs();
+        reload();
         resolve();
     }
 
@@ -110,9 +108,22 @@ public class MainActivity extends Activity {
         if (resolving) return;
         resolving = true;
         bg.execute(() -> {
-            Store.resolveMissing(getApplicationContext());
-            main.post(() -> { resolving = false; if (!isFinishing()) renderFavs(); });
+            boolean changed = Store.resolveMissing(getApplicationContext());
+            main.post(() -> {
+                resolving = false;
+                if (changed && !isFinishing()) { reload(); RadioWidget.updateAll(this); }
+            });
         });
+    }
+
+    private void setTab(boolean all) {
+        showAll = all;
+        getPreferences(MODE_PRIVATE).edit().putBoolean("showAll", all).apply();
+        tabFavs.setBackgroundResource(all ? 0 : R.drawable.tab_on);
+        tabAll.setBackgroundResource(all ? R.drawable.tab_on : 0);
+        tabFavs.setTextColor(getColor(all ? R.color.dim : R.color.onAmber));
+        tabAll.setTextColor(getColor(all ? R.color.onAmber : R.color.dim));
+        reload();
     }
 
     // ---- now playing ----
@@ -121,7 +132,7 @@ public class MainActivity extends Activity {
         boolean playing = Store.playing(this);
         nName.setText(cur == null ? "Pick a station" : cur.name);
         String s = Store.status(this);
-        nStatus.setText(cur == null ? "Tap a favourite below" : (s.isEmpty() ? "Paused" : s));
+        nStatus.setText(cur == null ? "Tap a station below" : (s.isEmpty() ? "Paused" : s));
         nStatus.setTextColor(getColor(playing ? R.color.amber : R.color.dim));
         nToggle.setImageResource(playing ? R.drawable.ic_pause : R.drawable.ic_play);
         setLogo(nLogo, cur == null ? "" : cur.favicon);
@@ -136,110 +147,91 @@ public class MainActivity extends Activity {
         Credits.show(this, artist, title);
     }
 
-    /** Scrolls the list so the field being typed in sits above the keyboard. */
-    private void scrollToShow(View focus) {
-        android.widget.ScrollView sv = findViewById(R.id.scroll);
-        android.graphics.Rect r = new android.graphics.Rect();
-        focus.getDrawingRect(r);
-        try { sv.offsetDescendantRectToMyCoords(focus, r); } catch (IllegalArgumentException e) { return; }
-        int margin = (int) (24 * getResources().getDisplayMetrics().density);
-        int bottomVisible = sv.getScrollY() + sv.getHeight();
-        if (r.bottom + margin > bottomVisible) sv.smoothScrollTo(0, r.bottom + margin - sv.getHeight());
-        else if (r.top < sv.getScrollY()) sv.smoothScrollTo(0, Math.max(0, r.top - margin));
+    // ---- the list ----
+    private void reload() {
+        List<Object> items = new ArrayList<>();
+        if (showAll) {
+            List<Store.Station> all = Store.all(this);
+            for (String g : Store.GENRES) {
+                List<Store.Station> group = new ArrayList<>();
+                for (Store.Station s : all) if (Store.genreOf(s).equals(g)) group.add(s);
+                if (group.isEmpty()) continue;
+                items.add(g);
+                items.addAll(group);
+            }
+            if (all.isEmpty()) items.add("No stations yet. Tap + to search or browse by genre.");
+        } else {
+            List<Store.Station> favs = Store.favs(this);
+            items.addAll(favs);
+            if (favs.isEmpty()) items.add("No favorites yet. Tap ☆ on a station in All stations, or tap + to find more.");
+        }
+        rows.items = items;
+        rows.notifyDataSetChanged();
     }
 
-    // ---- favourites ----
-    private void renderFavs() {
-        List<Store.Station> favs = Store.favs(this);
-        Store.Station cur = Store.current(this);
-        favList.removeAllViews();
-        if (favs.isEmpty()) {
-            TextView t = new TextView(this);
-            t.setText("No favourites yet. Search below and tap the star to save one.");
-            t.setTextColor(getColor(R.color.dim));
-            t.setPadding(0, 24, 0, 24);
-            favList.addView(t);
-            return;
-        }
-        for (int i = 0; i < favs.size(); i++) {
-            final int idx = i;
-            Store.Station s = favs.get(i);
-            View row = row(favList, s);
-            boolean isCur = cur != null && !s.url.isEmpty() && s.url.equals(cur.url);
-            ((TextView) row.findViewById(R.id.r_name)).setTextColor(getColor(isCur ? R.color.amber : R.color.ink));
-            String sub = s.url.isEmpty() ? (s.miss ? "Not found yet · tap to search" : "Finding stream…")
-                    : (s.sub().isEmpty() ? "Saved station" : s.sub());
-            ((TextView) row.findViewById(R.id.r_sub)).setText(sub);
-            row.setOnClickListener(v -> {
-                if (!s.url.isEmpty()) PlayerService.send(this, new Intent(PlayerService.ACTION_PLAY_INDEX).putExtra(PlayerService.EXTRA_INDEX, idx));
-                else if (s.miss) findFor(s);
-                else resolve();
-            });
-            row.setOnLongClickListener(v -> { favMenu(idx); return true; });
-            favList.addView(row);
+    private void play(Store.Station s) {
+        if (!s.url.isEmpty()) {
+            PlayerService.send(this, new Intent(PlayerService.ACTION_PLAY_STATION)
+                    .putExtra(PlayerService.EXTRA_STATION, s.toJson().toString()));
+        } else if (s.miss) {
+            findStream(s);
+        } else {
+            resolve();
         }
     }
 
-    private void favMenu(int idx) {
-        List<Store.Station> favs = Store.favs(this);
-        if (idx >= favs.size()) return;
-        Store.Station s = favs.get(idx);
-        String[] items = {"Move up", "Move down", "Find a different stream", "Remove", "Change stream link"};
+    private void findStream(Store.Station s) {
+        String term = !s.q.isEmpty() ? s.q : s.name.replaceAll("\\s[\\d.]+.*$", "");
+        startActivity(new Intent(this, AddActivity.class)
+                .putExtra(AddActivity.EXTRA_QUERY, term)
+                .putExtra(AddActivity.EXTRA_REPLACE_ID, s.id));
+    }
+
+    private void menu(Store.Station s) {
+        String[] items = {
+                s.fav ? "Remove from favorites" : "Add to favorites",
+                "Change genre",
+                "Change stream link",
+                "Find a different stream",
+                "Delete station"};
         new AlertDialog.Builder(this)
                 .setTitle(s.name)
                 .setItems(items, (d, which) -> {
-                    List<Store.Station> f = Store.favs(this);
-                    if (idx >= f.size()) return;
-                    if (which == 0 && idx > 0) { f.add(idx - 1, f.remove(idx)); Store.saveFavs(this, f); }
-                    if (which == 1 && idx < f.size() - 1) { f.add(idx + 1, f.remove(idx)); Store.saveFavs(this, f); }
-                    if (which == 2) findFor(s);
-                    if (which == 3) { f.remove(idx); Store.saveFavs(this, f); }
-                    if (which == 4) { editLink(idx); return; }
-                    renderFavs();
-                    renderResults();
-                    RadioWidget.updateAll(this);
+                    switch (which) {
+                        case 0: Store.setFav(this, s.id, !s.fav); changed(); break;
+                        case 1: pickGenre(s); break;
+                        case 2: editLink(s); break;
+                        case 3: findStream(s); break;
+                        case 4:
+                            new AlertDialog.Builder(this)
+                                    .setMessage("Delete " + s.name + " from your stations?")
+                                    .setNegativeButton("Cancel", null)
+                                    .setPositiveButton("Delete", (x, w) -> { Store.remove(this, s.id); changed(); })
+                                    .show();
+                            break;
+                        default:
+                    }
                 })
                 .show();
     }
 
-    // ---- add / change by link ----
-    private static boolean looksLikeUrl(String u) { return u.startsWith("http://") || u.startsWith("https://"); }
+    private void changed() { reload(); RadioWidget.updateAll(this); }
 
-    private void addByLink(boolean save) {
-        EditText nameIn = findViewById(R.id.addName), urlIn = findViewById(R.id.addUrl);
-        TextView am = findViewById(R.id.addMsg);
-        String url = urlIn.getText().toString().trim();
-        String name = nameIn.getText().toString().trim();
-        am.setVisibility(View.VISIBLE);
-        if (!looksLikeUrl(url)) { am.setText("Paste a link that starts with http:// or https://"); urlIn.requestFocus(); return; }
-        if (name.isEmpty()) { String h = android.net.Uri.parse(url).getHost(); name = h == null ? "My station" : h; }
-        final String finalName = name;
-        am.setText("Checking the link…");
-        bg.execute(() -> {
-            String stream = Store.resolvePlaylist(url);
-            main.post(() -> {
-                Store.Station s = new Store.Station();
-                s.name = finalName; s.url = stream;
-                if (save) {
-                    List<Store.Station> f = Store.favs(this);
-                    f.add(s);
-                    Store.saveFavs(this, f);
-                    nameIn.setText(""); urlIn.setText("");
-                    am.setText("Added " + finalName + " to your favourites.");
-                    renderFavs();
-                    RadioWidget.updateAll(this);
-                } else {
-                    am.setText("Playing it now. If you hear it, tap Add to favourites.");
-                }
-                PlayerService.send(this, new Intent(PlayerService.ACTION_PLAY_STATION).putExtra(PlayerService.EXTRA_STATION, toJson(s)));
-            });
-        });
+    private void pickGenre(Store.Station s) {
+        int checked = -1;
+        for (int i = 0; i < Store.GENRES.length; i++) if (Store.GENRES[i].equals(Store.genreOf(s))) checked = i;
+        new AlertDialog.Builder(this)
+                .setTitle("Genre for " + s.name)
+                .setSingleChoiceItems(Store.GENRES, checked, (d, which) -> {
+                    Store.Station now = Store.byId(this, s.id);
+                    if (now != null) { now.genre = Store.GENRES[which]; Store.update(this, now); }
+                    d.dismiss();
+                    changed();
+                })
+                .show();
     }
 
-    private void editLink(int idx) {
-        List<Store.Station> favs = Store.favs(this);
-        if (idx >= favs.size()) return;
-        Store.Station s = favs.get(idx);
+    private void editLink(Store.Station s) {
         EditText in = new EditText(this);
         in.setInputType(android.text.InputType.TYPE_TEXT_VARIATION_URI | android.text.InputType.TYPE_CLASS_TEXT);
         in.setText(s.url);
@@ -251,98 +243,20 @@ public class MainActivity extends Activity {
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Save", (d, w) -> {
                     String url = in.getText().toString().trim();
-                    if (!looksLikeUrl(url)) return;
+                    if (!url.startsWith("http://") && !url.startsWith("https://")) return;
                     bg.execute(() -> {
                         String stream = Store.resolvePlaylist(url);
                         main.post(() -> {
-                            List<Store.Station> f = Store.favs(this);
-                            if (idx >= f.size()) return;
-                            Store.Station st = f.get(idx);
-                            st.url = stream; st.q = ""; st.m = ""; st.miss = false;
-                            Store.saveFavs(this, f);
-                            renderFavs();
-                            PlayerService.send(this, new Intent(PlayerService.ACTION_PLAY_INDEX).putExtra(PlayerService.EXTRA_INDEX, idx));
+                            Store.Station now = Store.byId(this, s.id);
+                            if (now == null) return;
+                            now.url = stream; now.q = ""; now.m = ""; now.miss = false;
+                            Store.update(this, now);
+                            changed();
+                            play(now);
                         });
                     });
                 })
                 .show();
-    }
-
-    private void findFor(Store.Station s) {
-        String term = !s.q.isEmpty() ? s.q : s.name.replaceAll("\\s[\\d.]+.*$", "");
-        q.setText(term);
-        search();
-        q.requestFocus();
-    }
-
-    // ---- search ----
-    private void search() {
-        String term = q.getText().toString().trim();
-        if (term.isEmpty()) return;
-        InputMethodManager im = getSystemService(InputMethodManager.class);
-        if (im != null) im.hideSoftInputFromWindow(q.getWindowToken(), 0);
-        msg.setVisibility(View.VISIBLE);
-        msg.setText("Searching…");
-        resultList.removeAllViews();
-        bg.execute(() -> {
-            List<Store.Station> r = Store.lookup(term);
-            main.post(() -> {
-                if (isFinishing()) return;
-                if (r == null) { msg.setText("Couldn't reach the station directory. Check your connection."); return; }
-                results = r.size() > 25 ? new ArrayList<>(r.subList(0, 25)) : r;
-                msg.setText(results.isEmpty() ? "No stations found. Try the call letters or a shorter name." : "Tap to listen · tap the star to save");
-                renderResults();
-            });
-        });
-    }
-
-    private boolean isFav(Store.Station s) {
-        for (Store.Station f : Store.favs(this)) if (f.url.equals(s.url)) return true;
-        return false;
-    }
-
-    private void renderResults() {
-        resultList.removeAllViews();
-        for (Store.Station s : results) {
-            View row = row(resultList, s);
-            ((TextView) row.findViewById(R.id.r_sub)).setText(s.sub());
-            ImageButton star = row.findViewById(R.id.r_star);
-            star.setVisibility(View.VISIBLE);
-            boolean fav = isFav(s);
-            star.setImageResource(fav ? R.drawable.ic_star : R.drawable.ic_star_off);
-            star.setContentDescription(fav ? "Remove from favourites" : "Add to favourites");
-            star.setOnClickListener(v -> {
-                List<Store.Station> f = Store.favs(this);
-                if (isFav(s)) {
-                    for (int i = f.size() - 1; i >= 0; i--) if (f.get(i).url.equals(s.url)) f.remove(i);
-                } else {
-                    f.add(s);
-                }
-                Store.saveFavs(this, f);
-                renderFavs();
-                renderResults();
-            });
-            row.setOnClickListener(v -> PlayerService.send(this,
-                    new Intent(PlayerService.ACTION_PLAY_STATION).putExtra(PlayerService.EXTRA_STATION, toJson(s))));
-            resultList.addView(row);
-        }
-    }
-
-    private static String toJson(Store.Station s) {
-        org.json.JSONObject o = new org.json.JSONObject();
-        try {
-            o.put("name", s.name); o.put("url", s.url); o.put("favicon", s.favicon); o.put("dir", s.dir);
-            o.put("tags", s.tags); o.put("country", s.country); o.put("bitrate", s.bitrate);
-        } catch (Exception ignored) { }
-        return o.toString();
-    }
-
-    // ---- shared row + logos ----
-    private View row(LinearLayout parent, Store.Station s) {
-        View row = LayoutInflater.from(this).inflate(R.layout.row_station, parent, false);
-        ((TextView) row.findViewById(R.id.r_name)).setText(s.name);
-        setLogo(row.findViewById(R.id.r_logo), s.favicon);
-        return row;
     }
 
     private void setLogo(ImageView iv, String url) {
@@ -355,5 +269,129 @@ public class MainActivity extends Activity {
             Bitmap got = Store.logo(url);
             if (got != null) main.post(() -> { if (url.equals(iv.getTag())) iv.setImageBitmap(got); });
         });
+    }
+
+    // ---- adapter: genre headers (String) and stations ----
+    private class Rows extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+        List<Object> items = new ArrayList<>();
+
+        @Override public int getItemViewType(int pos) { return items.get(pos) instanceof String ? 0 : 1; }
+
+        @Override public int getItemCount() { return items.size(); }
+
+        @Override public RecyclerView.ViewHolder onCreateViewHolder(ViewGroup parent, int type) {
+            LayoutInflater inf = LayoutInflater.from(parent.getContext());
+            if (type == 0) return new RecyclerView.ViewHolder(inf.inflate(R.layout.row_header, parent, false)) { };
+            return new Holder(inf.inflate(R.layout.row_station, parent, false));
+        }
+
+        @Override public void onBindViewHolder(RecyclerView.ViewHolder h, int pos) {
+            Object it = items.get(pos);
+            if (it instanceof String) {
+                TextView t = (TextView) h.itemView;
+                String text = (String) it;
+                boolean isNote = text.length() > 30;
+                t.setText(text);
+                t.setTextColor(getColor(isNote ? R.color.dim : R.color.amber));
+                t.setTextSize(isNote ? 15 : 14);
+                return;
+            }
+            ((Holder) h).bind((Store.Station) it);
+        }
+    }
+
+    private class Holder extends RecyclerView.ViewHolder {
+        final TextView name, sub;
+        final ImageView logo, drag;
+        final ImageButton star;
+
+        Holder(View v) {
+            super(v);
+            name = v.findViewById(R.id.r_name);
+            sub = v.findViewById(R.id.r_sub);
+            logo = v.findViewById(R.id.r_logo);
+            drag = v.findViewById(R.id.r_drag);
+            star = v.findViewById(R.id.r_star);
+            star.setVisibility(View.VISIBLE);
+            drag.setVisibility(View.VISIBLE);
+            drag.setOnTouchListener((x, e) -> {
+                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) dragger.startDrag(this);
+                return false;
+            });
+        }
+
+        void bind(Store.Station s) {
+            name.setText(s.name);
+            name.setTextColor(getColor(Store.isCurrent(MainActivity.this, s) ? R.color.amber : R.color.ink));
+            sub.setText(s.url.isEmpty() ? (s.miss ? "Stream not found · tap to search" : "Finding stream…")
+                    : (s.sub().isEmpty() ? (showAll ? "Your station" : Store.genreOf(s)) : s.sub()));
+            setLogo(logo, s.favicon);
+            star.setImageResource(s.fav ? R.drawable.ic_star : R.drawable.ic_star_off);
+            star.setContentDescription(s.fav ? "Remove from favorites" : "Add to favorites");
+            star.setOnClickListener(v -> { Store.setFav(MainActivity.this, s.id, !s.fav); changed(); });
+            itemView.setOnClickListener(v -> play(s));
+            itemView.setOnLongClickListener(v -> { menu(s); return true; });
+        }
+    }
+
+    // ---- drag to reorder (by the ≡ handle); in All stations, only within a genre ----
+    private class DragCallback extends ItemTouchHelper.Callback {
+        private String movedGenre;
+
+        @Override public int getMovementFlags(RecyclerView rv, RecyclerView.ViewHolder h) {
+            if (!(h instanceof Holder)) return 0;
+            return makeMovementFlags(ItemTouchHelper.UP | ItemTouchHelper.DOWN, 0);
+        }
+
+        @Override public boolean isLongPressDragEnabled() { return false; }
+
+        @Override public boolean isItemViewSwipeEnabled() { return false; }
+
+        @Override public boolean canDropOver(RecyclerView rv, RecyclerView.ViewHolder cur, RecyclerView.ViewHolder target) {
+            if (!(target instanceof Holder)) return false;
+            if (!showAll) return true;
+            Object a = rows.items.get(cur.getBindingAdapterPosition()), b = rows.items.get(target.getBindingAdapterPosition());
+            return a instanceof Store.Station && b instanceof Store.Station
+                    && Store.genreOf((Store.Station) a).equals(Store.genreOf((Store.Station) b));
+        }
+
+        @Override public boolean onMove(RecyclerView rv, RecyclerView.ViewHolder from, RecyclerView.ViewHolder to) {
+            int f = from.getBindingAdapterPosition(), t = to.getBindingAdapterPosition();
+            if (f < 0 || t < 0) return false;
+            if (f < t) for (int i = f; i < t; i++) Collections.swap(rows.items, i, i + 1);
+            else for (int i = f; i > t; i--) Collections.swap(rows.items, i, i - 1);
+            rows.notifyItemMoved(f, t);
+            return true;
+        }
+
+        @Override public void onSwiped(RecyclerView.ViewHolder h, int dir) { }
+
+        @Override public void onSelectedChanged(RecyclerView.ViewHolder h, int action) {
+            super.onSelectedChanged(h, action);
+            if (action == ItemTouchHelper.ACTION_STATE_DRAG && h != null) {
+                dragging = true;
+                h.itemView.setAlpha(0.85f);
+                Object it = rows.items.get(h.getBindingAdapterPosition());
+                movedGenre = it instanceof Store.Station ? Store.genreOf((Store.Station) it) : null;
+            }
+        }
+
+        @Override public void clearView(RecyclerView rv, RecyclerView.ViewHolder h) {
+            super.clearView(rv, h);
+            h.itemView.setAlpha(1f);
+            dragging = false;
+            if (showAll) {
+                if (movedGenre == null) return;
+                List<String> ids = new ArrayList<>();
+                for (Object o : rows.items)
+                    if (o instanceof Store.Station && Store.genreOf((Store.Station) o).equals(movedGenre)) ids.add(((Store.Station) o).id);
+                Store.reorderGenre(MainActivity.this, movedGenre, ids);
+            } else {
+                List<Store.Station> favs = new ArrayList<>();
+                for (Object o : rows.items) if (o instanceof Store.Station) favs.add((Store.Station) o);
+                Store.saveFavOrder(MainActivity.this, favs);
+                RadioWidget.updateAll(MainActivity.this); // widget strip shows the top 4
+            }
+        }
     }
 }

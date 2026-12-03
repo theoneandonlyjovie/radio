@@ -31,7 +31,9 @@ public final class Credits {
     private static final String MB = "https://musicbrainz.org/ws/2/";
     private static long lastCall;
 
-    public static void show(Activity a, String artist, String title) {
+    public static void show(Activity a, String artist, String title) { show(a, artist, title, null); }
+
+    public static void show(Activity a, String artist, String title, Runnable onDone) {
         TextView body = new TextView(a);
         body.setTextIsSelectable(true);
         body.setTextSize(16);
@@ -48,6 +50,7 @@ public final class Credits {
                 .setPositiveButton("Close", null)
                 .setNeutralButton("Discogs", (x, w) -> open(a, "https://www.discogs.com/search/?type=all&q=" + enc(q)))
                 .setNegativeButton("AllMusic", (x, w) -> open(a, "https://www.allmusic.com/search/songs/" + enc(q)))
+                .setOnDismissListener(x -> { if (onDone != null) onDone.run(); })
                 .show();
 
         Handler main = new Handler(Looper.getMainLooper());
