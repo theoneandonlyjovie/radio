@@ -74,6 +74,15 @@
             </LinearLayout>
 
             <ImageButton
+                android:id="@+id/n_prev"
+                android:layout_width="40dp"
+                android:layout_height="60dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Previous track"
+                android:src="@drawable/ic_prev"
+                android:visibility="gone" />
+
+            <ImageButton
                 android:id="@+id/n_toggle"
                 android:layout_width="60dp"
                 android:layout_height="60dp"
@@ -124,6 +133,42 @@
                 android:textSize="14sp"
                 android:textStyle="bold" />
         </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/n_seekRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/n_pos"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minWidth="40dp"
+                android:textColor="@color/dim"
+                android:textSize="12sp" />
+
+            <SeekBar
+                android:id="@+id/n_seek"
+                android:layout_width="0dp"
+                android:layout_height="36dp"
+                android:layout_weight="1"
+                android:progressTint="@color/amber"
+                android:thumbTint="@color/amber" />
+
+            <TextView
+                android:id="@+id/n_dur"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="end"
+                android:minWidth="40dp"
+                android:textColor="@color/dim"
+                android:textSize="12sp" />
+        </LinearLayout>
+
         </LinearLayout>
 
     </LinearLayout>
@@ -145,8 +190,9 @@
             android:layout_height="44dp"
             android:layout_weight="1"
             android:gravity="center"
+            android:maxLines="1"
             android:text="Favorites"
-            android:textSize="15sp"
+            android:textSize="14sp"
             android:textStyle="bold" />
 
         <TextView
@@ -155,9 +201,33 @@
             android:layout_height="44dp"
             android:layout_weight="1"
             android:gravity="center"
+            android:maxLines="1"
             android:text="All stations"
-            android:textSize="15sp"
+            android:textSize="14sp"
             android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tabLib"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:maxLines="1"
+            android:text="Library"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tabLog"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:maxLines="1"
+            android:text="Log"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
     </LinearLayout>
 
     <FrameLayout

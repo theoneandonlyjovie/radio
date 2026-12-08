@@ -361,6 +361,120 @@ public final class Store {
         return -1;
     }
 
+    // ---- on-demand (Internet Archive) playback state ----
+    public static boolean albumMode(Context c) { return "album".equals(p(c).getString("mode", "radio")); }
+
+    public static void setRadioMode(Context c) { p(c).edit().putString("mode", "radio").apply(); }
+
+    public static void setAlbum(Context c, Archive.Detail d, int index) {
+        p(c).edit().putString("mode", "album").putString("album", d.toJson().toString())
+                .putInt("albumIndex", index).putLong("albumPos", 0).apply();
+    }
+
+    public static Archive.Detail album(Context c) {
+        String raw = p(c).getString("album", null);
+        if (raw == null) return null;
+        try { return Archive.Detail.fromJson(new JSONObject(raw)); } catch (Exception e) { return null; }
+    }
+
+    public static int albumIndex(Context c) { return p(c).getInt("albumIndex", 0); }
+
+    public static long albumPos(Context c) { return p(c).getLong("albumPos", 0); }
+
+    public static void setAlbumPlace(Context c, int index, long posMs) {
+        p(c).edit().putInt("albumIndex", index).putLong("albumPos", posMs).apply();
+    }
+
+    /** Notes for the recording now playing (album mode), or "". */
+    public static String albumAbout(Context c) {
+        if (!albumMode(c)) return "";
+        Archive.Detail d = album(c);
+        return d == null ? "" : d.about;
+    }
+
+    // ---- hidden artists (library) ----
+    public static Set<String> hidden(Context c) {
+        return new HashSet<>(p(c).getStringSet("hidden", new HashSet<>()));
+    }
+
+    public static void hide(Context c, String artist) {
+        Set<String> h = hidden(c);
+        h.add(artist.toLowerCase(Locale.US));
+        p(c).edit().putStringSet("hidden", h).apply();
+    }
+
+    // ---- listening log ----
+    public static final String LOG_STATION = "station", LOG_SONG = "song", LOG_TRACK = "track";
+    private static String lastLogKey;
+
+    /**
+     * Adds an entry: kind (station / song / track), title, artist, source (station or recording),
+     * art (logo url), ref (station id or archive id).
+     */
+    public static synchronized void log(Context c, String kind, String title, String artist, String source, String art, String ref) {
+        if (title == null || title.trim().isEmpty()) return;
+        String key = kind + "|" + title + "|" + artist + "|" + source;
+        if (key.equals(lastLogKey)) return;
+        List<JSONObject> recent = readLog(c, 1);
+        if (!recent.isEmpty()) {
+            JSONObject l = recent.get(0);
+            if (key.equals(l.optString("k") + "|" + l.optString("ti") + "|" + l.optString("ar") + "|" + l.optString("so"))) {
+                lastLogKey = key;
+                return;
+            }
+        }
+        lastLogKey = key;
+        try {
+            JSONObject o = new JSONObject();
+            o.put("t", System.currentTimeMillis()); o.put("k", kind); o.put("ti", title.trim());
+            o.put("ar", artist == null ? "" : artist.trim()); o.put("so", source == null ? "" : source);
+            o.put("a", art == null ? "" : art); o.put("r", ref == null ? "" : ref);
+            java.io.File f = logFile(c);
+            try (java.io.FileWriter w = new java.io.FileWriter(f, true)) { w.write(o.toString() + "\n"); }
+            if (f.length() > 1_500_000) trimLog(c, 4000);
+        } catch (Exception ignored) { }
+    }
+
+    private static java.io.File logFile(Context c) { return new java.io.File(c.getFilesDir(), "listening_log.jsonl"); }
+
+    /** Newest first, at most max entries. */
+    public static synchronized List<JSONObject> readLog(Context c, int max) {
+        List<String> lines = new ArrayList<>();
+        java.io.File f = logFile(c);
+        if (f.exists()) {
+            try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(f))) {
+                String l;
+                while ((l = r.readLine()) != null) if (!l.trim().isEmpty()) lines.add(l);
+            } catch (Exception ignored) { }
+        }
+        List<JSONObject> out = new ArrayList<>();
+        for (int i = lines.size() - 1; i >= 0 && out.size() < max; i--) {
+            try { out.add(new JSONObject(lines.get(i))); } catch (Exception ignored) { }
+        }
+        return out;
+    }
+
+    private static void trimLog(Context c, int keep) {
+        List<JSONObject> newest = readLog(c, keep);
+        try (java.io.FileWriter w = new java.io.FileWriter(logFile(c), false)) {
+            for (int i = newest.size() - 1; i >= 0; i--) w.write(newest.get(i).toString() + "\n");
+        } catch (Exception ignored) { }
+    }
+
+    public static synchronized void deleteLogEntry(Context c, long time) {
+        List<JSONObject> all = readLog(c, Integer.MAX_VALUE);
+        try (java.io.FileWriter w = new java.io.FileWriter(logFile(c), false)) {
+            for (int i = all.size() - 1; i >= 0; i--) if (all.get(i).optLong("t") != time) w.write(all.get(i).toString() + "\n");
+        } catch (Exception ignored) { }
+        lastLogKey = null;
+    }
+
+    public static synchronized void clearLog(Context c) {
+        //noinspection ResultOfMethodCallIgnored
+        logFile(c).delete();
+        lastLogKey = null;
+    }
+
     // ---- station directory (radio-browser.info) ----
     private static final String[] HOSTS = {
             "de1.api.radio-browser.info", "nl1.api.radio-browser.info",

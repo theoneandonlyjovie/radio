@@ -35,13 +35,23 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService bg = Executors.newFixedThreadPool(3);
-    private TextView nName, nStatus, tabFavs, tabAll;
+    private TextView nName, nStatus, tabFavs, tabAll, tabLib, tabLog;
     private ImageView nLogo;
     private ImageButton nToggle;
     private RecyclerView list;
     private final Rows rows = new Rows();
     private ItemTouchHelper dragger;
     private boolean showAll, dragging, resolving;
+    private int tab; // 0 favorites, 1 all stations, 2 library, 3 log
+    private PlayerService.Local svc;
+    private boolean seeking;
+    private final android.content.ServiceConnection conn = new android.content.ServiceConnection() {
+        @Override public void onServiceConnected(android.content.ComponentName n, android.os.IBinder b) { svc = (PlayerService.Local) b; }
+        @Override public void onServiceDisconnected(android.content.ComponentName n) { svc = null; }
+    };
+    private final Runnable ticker = new Runnable() {
+        @Override public void run() { tick(); main.postDelayed(this, 500); }
+    };
 
     private final BroadcastReceiver state = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) { renderNow(); if (!dragging) reload(); }
@@ -64,23 +74,37 @@ public class MainActivity extends Activity {
         nToggle = findViewById(R.id.n_toggle);
         tabFavs = findViewById(R.id.tabFavs);
         tabAll = findViewById(R.id.tabAll);
+        tabLib = findViewById(R.id.tabLib);
+        tabLog = findViewById(R.id.tabLog);
         list = findViewById(R.id.list);
 
         nToggle.setOnClickListener(v -> PlayerService.send(this, new Intent(PlayerService.ACTION_TOGGLE)));
         findViewById(R.id.n_next).setOnClickListener(v -> PlayerService.send(this, new Intent(PlayerService.ACTION_NEXT)));
         findViewById(R.id.n_credits).setOnClickListener(v -> showCredits());
         findViewById(R.id.n_song).setOnClickListener(v -> showCredits());
-        findViewById(R.id.fab).setOnClickListener(v -> startActivity(new Intent(this, AddActivity.class)));
-        tabFavs.setOnClickListener(v -> setTab(false));
-        tabAll.setOnClickListener(v -> setTab(true));
+        findViewById(R.id.n_prev).setOnClickListener(v -> PlayerService.send(this, new Intent(PlayerService.ACTION_PREV)));
+        findViewById(R.id.fab).setOnClickListener(v -> startActivity(new Intent(this, tab == 2 ? LibraryActivity.class : AddActivity.class)));
+        tabFavs.setOnClickListener(v -> setTab(0));
+        tabAll.setOnClickListener(v -> setTab(1));
+        tabLib.setOnClickListener(v -> setTab(2));
+        tabLog.setOnClickListener(v -> setTab(3));
+        ((android.widget.SeekBar) findViewById(R.id.n_seek)).setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar sb, int p, boolean user) {
+                if (user) ((TextView) findViewById(R.id.n_pos)).setText(Archive.clock(p / 1000));
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar sb) { seeking = true; }
+            @Override public void onStopTrackingTouch(android.widget.SeekBar sb) {
+                seeking = false;
+                if (svc != null) svc.player().seekTo(sb.getProgress());
+            }
+        });
 
         list.setLayoutManager(new LinearLayoutManager(this));
         list.setAdapter(rows);
         dragger = new ItemTouchHelper(new DragCallback());
         dragger.attachToRecyclerView(list);
 
-        showAll = getPreferences(MODE_PRIVATE).getBoolean("showAll", false);
-        setTab(showAll);
+        setTab(getPreferences(MODE_PRIVATE).getInt("tab", getPreferences(MODE_PRIVATE).getBoolean("showAll", false) ? 1 : 0));
 
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
@@ -95,10 +119,15 @@ public class MainActivity extends Activity {
         renderNow();
         reload();
         resolve();
+        bindService(new Intent(this, PlayerService.class), conn, 0);
+        main.post(ticker);
     }
 
     @Override protected void onStop() {
         try { unregisterReceiver(state); } catch (Exception ignored) { }
+        main.removeCallbacks(ticker);
+        try { unbindService(conn); } catch (Exception ignored) { }
+        svc = null;
         super.onStop();
     }
 
@@ -116,14 +145,35 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void setTab(boolean all) {
-        showAll = all;
-        getPreferences(MODE_PRIVATE).edit().putBoolean("showAll", all).apply();
-        tabFavs.setBackgroundResource(all ? 0 : R.drawable.tab_on);
-        tabAll.setBackgroundResource(all ? R.drawable.tab_on : 0);
-        tabFavs.setTextColor(getColor(all ? R.color.dim : R.color.onAmber));
-        tabAll.setTextColor(getColor(all ? R.color.onAmber : R.color.dim));
+    private void setTab(int t) {
+        tab = t;
+        showAll = t == 1;
+        getPreferences(MODE_PRIVATE).edit().putInt("tab", t).apply();
+        TextView[] tabs = {tabFavs, tabAll, tabLib, tabLog};
+        for (int i = 0; i < tabs.length; i++) {
+            tabs[i].setBackgroundResource(i == t ? R.drawable.tab_on : 0);
+            tabs[i].setTextColor(getColor(i == t ? R.color.onAmber : R.color.dim));
+        }
+        findViewById(R.id.fab).setVisibility(t == 3 ? View.GONE : View.VISIBLE);
         reload();
+        list.scrollToPosition(0);
+    }
+
+    /** Seek bar for on-demand recordings. */
+    private void tick() {
+        boolean album = Store.albumMode(this) && Store.current(this) != null;
+        findViewById(R.id.n_seekRow).setVisibility(album ? View.VISIBLE : View.GONE);
+        findViewById(R.id.n_prev).setVisibility(album ? View.VISIBLE : View.GONE);
+        if (!album || svc == null || seeking) return;
+        androidx.media3.exoplayer.ExoPlayer p = svc.player();
+        long dur = p.getDuration(), pos = p.getCurrentPosition();
+        android.widget.SeekBar sb = findViewById(R.id.n_seek);
+        if (dur > 0 && dur != androidx.media3.common.C.TIME_UNSET) {
+            sb.setMax((int) dur);
+            sb.setProgress((int) pos);
+            ((TextView) findViewById(R.id.n_dur)).setText(Archive.clock(dur / 1000));
+        }
+        ((TextView) findViewById(R.id.n_pos)).setText(Archive.clock(Math.max(1, pos / 1000)));
     }
 
     // ---- now playing ----
@@ -150,7 +200,11 @@ public class MainActivity extends Activity {
     // ---- the list ----
     private void reload() {
         List<Object> items = new ArrayList<>();
-        if (showAll) {
+        if (tab == 2) {
+            libraryItems(items);
+        } else if (tab == 3) {
+            logItems(items);
+        } else if (showAll) {
             List<Store.Station> all = Store.all(this);
             for (String g : Store.GENRES) {
                 List<Store.Station> group = new ArrayList<>();
@@ -167,6 +221,150 @@ public class MainActivity extends Activity {
         }
         rows.items = items;
         rows.notifyDataSetChanged();
+    }
+
+    /** A plain row: title, subtitle, optional picture, tap and long-press actions. */
+    static final class Line {
+        String title, sub, art;
+        boolean highlight;
+        Runnable click, longClick;
+        Line(String title, String sub, String art, Runnable click) { this.title = title; this.sub = sub; this.art = art; this.click = click; }
+    }
+
+    /** One or two wide buttons in a row. */
+    static final class Tools {
+        String a, b;
+        Runnable ra, rb;
+        Tools(String a, Runnable ra, String b, Runnable rb) { this.a = a; this.ra = ra; this.b = b; this.rb = rb; }
+    }
+
+    private void libraryItems(List<Object> items) {
+        items.add(new Tools("Search the library", () -> startActivity(new Intent(this, LibraryActivity.class)), null, null));
+        // Recently played recordings, from the log.
+        List<String> seen = new ArrayList<>();
+        List<Line> recent = new ArrayList<>();
+        for (org.json.JSONObject e : Store.readLog(this, 600)) {
+            if (!Store.LOG_TRACK.equals(e.optString("k"))) continue;
+            String id = e.optString("r");
+            if (id.isEmpty() || seen.contains(id)) continue;
+            seen.add(id);
+            Line l = new Line(e.optString("so"), e.optString("ar") + " · " + when(e.optLong("t")), e.optString("a"),
+                    () -> startActivity(new Intent(this, LibraryActivity.class).putExtra(LibraryActivity.EXTRA_ALBUM, id)));
+            recent.add(l);
+            if (recent.size() >= 10) break;
+        }
+        if (!recent.isEmpty()) { items.add("Recently played"); items.addAll(recent); }
+        String section = null;
+        for (int i = 0; i < Archive.SHELVES.length; i++) {
+            String[] sh = Archive.SHELVES[i];
+            if (!sh[0].equals(section)) { section = sh[0]; items.add(section); }
+            final int idx = i;
+            items.add(new Line(sh[1], null, null,
+                    () -> startActivity(new Intent(this, LibraryActivity.class).putExtra(LibraryActivity.EXTRA_SHELF, idx))));
+        }
+    }
+
+    private void logItems(List<Object> items) {
+        List<org.json.JSONObject> log = Store.readLog(this, 500);
+        items.add(new Tools("Copy log", this::copyLog, "Clear log", this::clearLog));
+        if (log.isEmpty()) { items.add("Nothing yet. Songs, stations and recordings you play will show up here."); return; }
+        String day = null;
+        for (org.json.JSONObject e : log) {
+            long t = e.optLong("t");
+            String d = dayLabel(t);
+            if (!d.equals(day)) { day = d; items.add(d); }
+            String kind = e.optString("k"), title = e.optString("ti"), artist = e.optString("ar"), source = e.optString("so");
+            String time = android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date(t));
+            Line l;
+            if (Store.LOG_STATION.equals(kind)) {
+                l = new Line("Tuned in to " + title, time, e.optString("a"), () -> replay(e));
+            } else {
+                String sub = time + (artist.isEmpty() ? "" : " · " + artist) + (source.isEmpty() ? "" : " · " + source);
+                l = new Line(title, sub, e.optString("a"), () -> Credits.show(this, artist, title, null, ""));
+            }
+            l.longClick = () -> logMenu(e);
+            items.add(l);
+        }
+    }
+
+    private void logMenu(org.json.JSONObject e) {
+        boolean station = Store.LOG_STATION.equals(e.optString("k"));
+        List<String> opts = new ArrayList<>();
+        if (!station) opts.add("Credits");
+        opts.add(Store.LOG_TRACK.equals(e.optString("k")) ? "Open the recording" : "Play the station");
+        opts.add("Delete from log");
+        new AlertDialog.Builder(this)
+                .setTitle(e.optString("ti"))
+                .setItems(opts.toArray(new String[0]), (d, w) -> {
+                    String o = opts.get(w);
+                    if (o.equals("Credits")) Credits.show(this, e.optString("ar"), e.optString("ti"), null, "");
+                    else if (o.startsWith("Delete")) { Store.deleteLogEntry(this, e.optLong("t")); reload(); }
+                    else replay(e);
+                })
+                .show();
+    }
+
+    /** Plays the station again, or opens the recording, for a log entry. */
+    private void replay(org.json.JSONObject e) {
+        String ref = e.optString("r");
+        if (Store.LOG_TRACK.equals(e.optString("k"))) {
+            if (!ref.isEmpty()) startActivity(new Intent(this, LibraryActivity.class).putExtra(LibraryActivity.EXTRA_ALBUM, ref));
+            return;
+        }
+        Store.Station s = Store.byId(this, ref);
+        if (s == null) for (Store.Station x : Store.all(this)) if (x.name.equals(e.optString("so"))) s = x;
+        if (s != null) play(s);
+        else android.widget.Toast.makeText(this, "That station isn't in your list anymore.", android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    private void copyLog() {
+        StringBuilder b = new StringBuilder("My Radio listening log\n");
+        String day = null;
+        java.text.DateFormat tf = android.text.format.DateFormat.getTimeFormat(this);
+        for (org.json.JSONObject e : Store.readLog(this, 5000)) {
+            String d = dayLabel(e.optLong("t"));
+            if (!d.equals(day)) { day = d; b.append("\n").append(d).append("\n"); }
+            b.append(tf.format(new java.util.Date(e.optLong("t")))).append("  ");
+            if (Store.LOG_STATION.equals(e.optString("k"))) b.append("Tuned in to ").append(e.optString("ti"));
+            else {
+                b.append(e.optString("ti"));
+                if (!e.optString("ar").isEmpty()) b.append(" — ").append(e.optString("ar"));
+                if (!e.optString("so").isEmpty()) b.append("  (").append(e.optString("so")).append(")");
+            }
+            b.append("\n");
+        }
+        android.content.ClipboardManager cm = getSystemService(android.content.ClipboardManager.class);
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("Listening log", b.toString()));
+        android.widget.Toast.makeText(this, "Log copied. Paste it into a note or message.", android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    private void clearLog() {
+        new AlertDialog.Builder(this)
+                .setMessage("Clear your whole listening log? This can't be undone.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Clear", (d, w) -> { Store.clearLog(this); reload(); })
+                .show();
+    }
+
+    private String dayLabel(long t) {
+        java.util.Calendar now = java.util.Calendar.getInstance(), c = java.util.Calendar.getInstance();
+        c.setTimeInMillis(t);
+        int days = (int) ((startOfDay(now) - startOfDay(c)) / 86_400_000L);
+        if (days == 0) return "Today";
+        if (days == 1) return "Yesterday";
+        return new java.text.SimpleDateFormat(days < 300 ? "EEE, MMM d" : "EEE, MMM d, yyyy", java.util.Locale.getDefault()).format(new java.util.Date(t));
+    }
+
+    private static long startOfDay(java.util.Calendar c) {
+        java.util.Calendar x = (java.util.Calendar) c.clone();
+        x.set(java.util.Calendar.HOUR_OF_DAY, 0); x.set(java.util.Calendar.MINUTE, 0);
+        x.set(java.util.Calendar.SECOND, 0); x.set(java.util.Calendar.MILLISECOND, 0);
+        return x.getTimeInMillis();
+    }
+
+    private String when(long t) {
+        String d = dayLabel(t);
+        return d.equals("Today") ? android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date(t)) : d;
     }
 
     private void play(Store.Station s) {
@@ -275,13 +473,18 @@ public class MainActivity extends Activity {
     private class Rows extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         List<Object> items = new ArrayList<>();
 
-        @Override public int getItemViewType(int pos) { return items.get(pos) instanceof String ? 0 : 1; }
+        @Override public int getItemViewType(int pos) {
+            Object o = items.get(pos);
+            return o instanceof String ? 0 : o instanceof Store.Station ? 1 : o instanceof Line ? 2 : 3;
+        }
 
         @Override public int getItemCount() { return items.size(); }
 
         @Override public RecyclerView.ViewHolder onCreateViewHolder(ViewGroup parent, int type) {
             LayoutInflater inf = LayoutInflater.from(parent.getContext());
             if (type == 0) return new RecyclerView.ViewHolder(inf.inflate(R.layout.row_header, parent, false)) { };
+            if (type == 2) return new RecyclerView.ViewHolder(inf.inflate(R.layout.row_station, parent, false)) { };
+            if (type == 3) return new RecyclerView.ViewHolder(inf.inflate(R.layout.row_tools, parent, false)) { };
             return new Holder(inf.inflate(R.layout.row_station, parent, false));
         }
 
@@ -296,8 +499,34 @@ public class MainActivity extends Activity {
                 t.setTextSize(isNote ? 15 : 14);
                 return;
             }
+            if (it instanceof Line) { bindLine(h.itemView, (Line) it); return; }
+            if (it instanceof Tools) { bindTools(h.itemView, (Tools) it); return; }
             ((Holder) h).bind((Store.Station) it);
         }
+    }
+
+    private void bindLine(View v, Line l) {
+        ((TextView) v.findViewById(R.id.r_name)).setText(l.title);
+        ((TextView) v.findViewById(R.id.r_name)).setTextColor(getColor(l.highlight ? R.color.amber : R.color.ink));
+        TextView sub = v.findViewById(R.id.r_sub);
+        sub.setText(l.sub == null ? "" : l.sub);
+        sub.setVisibility(l.sub == null ? View.GONE : View.VISIBLE);
+        ImageView logo = v.findViewById(R.id.r_logo);
+        logo.setVisibility(l.art == null ? View.GONE : View.VISIBLE);
+        if (l.art != null) setLogo(logo, l.art);
+        v.findViewById(R.id.r_star).setVisibility(View.GONE);
+        v.findViewById(R.id.r_drag).setVisibility(View.GONE);
+        v.findViewById(R.id.r_add).setVisibility(View.GONE);
+        v.setOnClickListener(x -> { if (l.click != null) l.click.run(); });
+        v.setOnLongClickListener(x -> { if (l.longClick != null) { l.longClick.run(); return true; } return false; });
+    }
+
+    private void bindTools(View v, Tools t) {
+        android.widget.Button a = v.findViewById(R.id.t1), b = v.findViewById(R.id.t2);
+        a.setText(t.a);
+        a.setOnClickListener(x -> t.ra.run());
+        b.setVisibility(t.b == null ? View.GONE : View.VISIBLE);
+        if (t.b != null) { b.setText(t.b); b.setOnClickListener(x -> t.rb.run()); }
     }
 
     private class Holder extends RecyclerView.ViewHolder {

@@ -33,7 +33,10 @@ public final class Credits {
 
     public static void show(Activity a, String artist, String title) { show(a, artist, title, null); }
 
-    public static void show(Activity a, String artist, String title, Runnable onDone) {
+    public static void show(Activity a, String artist, String title, Runnable onDone) { show(a, artist, title, onDone, null); }
+
+    /** aboutOverride: notes to show instead of the current recording's (pass "" for none). */
+    public static void show(Activity a, String artist, String title, Runnable onDone, String aboutOverride) {
         TextView body = new TextView(a);
         body.setTextIsSelectable(true);
         body.setTextSize(16);
@@ -53,14 +56,30 @@ public final class Credits {
                 .setOnDismissListener(x -> { if (onDone != null) onDone.run(); })
                 .show();
 
+        // Recordings from the Internet Archive carry their own notes (performers, date, venue).
+        String about = aboutOverride != null ? aboutOverride : Store.albumAbout(a);
+        if (!about.isEmpty()) body.setText(withAbout(about, "Looking up more in MusicBrainz…"));
+
         Handler main = new Handler(Looper.getMainLooper());
         new Thread(() -> {
             CharSequence result;
             try { result = lookup(artist, title); }
             catch (Exception e) { result = "Couldn't reach MusicBrainz right now. Try Discogs or AllMusic below."; }
-            CharSequence r = result;
+            CharSequence r = about.isEmpty() ? result : withAbout(about, result);
             main.post(() -> { if (d.isShowing()) body.setText(r); });
         }).start();
+    }
+
+    private static CharSequence withAbout(String about, CharSequence rest) {
+        SpannableStringBuilder b = new SpannableStringBuilder();
+        b.append("From the Internet Archive");
+        span(b, 0, b.length(), true, 1.0f);
+        b.append("\n").append(about).append("\n\n");
+        int s = b.length();
+        b.append("MusicBrainz");
+        span(b, s, b.length(), true, 1.0f);
+        b.append("\n").append(rest);
+        return b;
     }
 
     private static void open(Activity a, String url) {
