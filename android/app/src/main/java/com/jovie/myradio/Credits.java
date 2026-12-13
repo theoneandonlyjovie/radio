@@ -30,6 +30,12 @@ import java.util.Set;
 public final class Credits {
     private static final String MB = "https://musicbrainz.org/ws/2/";
     private static long lastCall;
+    private static volatile String foundAlbum; // album MusicBrainz matched, for a sharper Hoopla search
+
+    /** Opens a Hoopla search (free with a library card; the library pays the artist per borrow). */
+    public static void hoopla(Activity a, String query) {
+        open(a, "https://www.hoopladigital.com/search?q=" + Uri.encode(query.trim()) + "&scope=everything&type=direct");
+    }
 
     public static void show(Activity a, String artist, String title) { show(a, artist, title, null); }
 
@@ -47,10 +53,14 @@ public final class Credits {
         sv.addView(body);
 
         String q = (artist + " " + title).trim();
+        foundAlbum = null;
         AlertDialog d = new AlertDialog.Builder(a)
                 .setTitle(title.isEmpty() ? artist : title)
                 .setView(sv)
-                .setPositiveButton("Close", null)
+                .setPositiveButton("Hoopla (free)", (x, w) -> {
+                    String album = foundAlbum;
+                    hoopla(a, artist.isEmpty() ? title : album != null ? artist + " " + album : artist);
+                })
                 .setNeutralButton("Discogs", (x, w) -> open(a, "https://www.discogs.com/search/?type=all&q=" + enc(q)))
                 .setNegativeButton("AllMusic", (x, w) -> open(a, "https://www.allmusic.com/search/songs/" + enc(q)))
                 .setOnDismissListener(x -> { if (onDone != null) onDone.run(); })
@@ -129,6 +139,7 @@ public final class Credits {
 
         // Album info, and album-level credits when the song itself has none.
         JSONObject release = pickRelease(chosen.optJSONArray("releases"));
+        if (release != null) foundAlbum = release.optString("title");
         boolean albumCredits = false;
         if (release != null && musicians.isEmpty()) {
             JSONObject rel = json(MB + "release/" + release.getString("id") + "?fmt=json&inc=artist-rels");

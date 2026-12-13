@@ -292,12 +292,14 @@ public class MainActivity extends Activity {
         List<String> opts = new ArrayList<>();
         if (!station) opts.add("Credits");
         opts.add(Store.LOG_TRACK.equals(e.optString("k")) ? "Open the recording" : "Play the station");
+        if (!station && !e.optString("ar").isEmpty()) opts.add("Find " + e.optString("ar") + " on Hoopla (free)");
         opts.add("Delete from log");
         new AlertDialog.Builder(this)
                 .setTitle(e.optString("ti"))
                 .setItems(opts.toArray(new String[0]), (d, w) -> {
                     String o = opts.get(w);
                     if (o.equals("Credits")) Credits.show(this, e.optString("ar"), e.optString("ti"), null, "");
+                    else if (o.startsWith("Find ")) Credits.hoopla(this, e.optString("ar"));
                     else if (o.startsWith("Delete")) { Store.deleteLogEntry(this, e.optLong("t")); reload(); }
                     else replay(e);
                 })
